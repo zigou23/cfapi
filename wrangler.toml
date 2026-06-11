@@ -1,0 +1,21 @@
+name = "workers-api-proxy"
+main = "src/index.js"
+compatibility_date = "2026-06-10"
+workers_dev = false
+
+# Custom domain example:
+# routes = [
+#   { pattern = "xx.domain.com/api/*", custom_domain = true }
+# ]
+
+[[unsafe.bindings]]
+name = "PER_IP_RATE_LIMITER"
+type = "ratelimit"
+namespace_id = "1001"
+simple = { limit = 25, period = 60 }
+
+[[unsafe.bindings]]
+name = "IP_API_GLOBAL_RATE_LIMITER"
+type = "ratelimit"
+namespace_id = "1002"
+simple = { limit = 45, period = 60 }

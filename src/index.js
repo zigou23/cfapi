@@ -1,7 +1,17 @@
 import { Hono } from 'hono';
+import { cors } from 'hono/cors';
 import ipApi from './routes/ip-api.js';
 
 const app = new Hono();
+
+app.use(
+  '/api/*',
+  cors({
+    origin: 'https://lab.qsim.top',
+    allowMethods: ['POST', 'OPTIONS'],
+    allowHeaders: ['Content-Type'],
+  })
+);
 
 app.get('/health', (c) => c.json({ ok: true }));
 app.route('/api/ip', ipApi);

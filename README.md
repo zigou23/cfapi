@@ -24,6 +24,26 @@ Optional fields:
 }
 ```
 
+POST `https://xx.domain.com/api/ip/ipstack`
+
+Body:
+
+```json
+{
+  "query": "223.5.5.5"
+}
+```
+
+Optional fields:
+
+```json
+{
+  "query": "223.5.5.5",
+  "hostname": 1,
+  "language": "en"
+}
+```
+
 ## Rate Limiting Binding
 
 `wrangler.toml` defines two Rate Limiting bindings with `unsafe.bindings`:
@@ -58,6 +78,20 @@ const { success } = await env.IP_API_GLOBAL_RATE_LIMITER.limit({
   key: 'upstream:ip-api.com'
 });
 ```
+
+## Environment Variables
+
+`ipstack` uses a secret binding named `IPSTACK_ACCESS_KEY`.
+
+For local development, create `.dev.vars`:
+
+```bash
+IPSTACK_ACCESS_KEY=your_real_access_key
+```
+
+For Cloudflare GitHub deployment, add the same key in:
+
+`Workers & Pages` -> your Worker -> `Settings` -> `Variables and Secrets`
 
 ## Custom Domain
 

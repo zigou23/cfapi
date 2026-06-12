@@ -1,5 +1,6 @@
 import { Hono } from 'hono';
-import { applyRateLimit } from '../utils/rate-limit.js';
+import { applyRateLimit, rateLimited } from '../utils/rate-limit.js';
+import { getClientIp, proxyUpstreamResponse, readJsonBody } from '../utils/http.js';
 
 const ipApi = new Hono();
 const IP_API_FIELDS = '66846719';
@@ -39,42 +40,7 @@ ipApi.post('/ip-api', async (c) => {
     }
   });
 
-  const responseBody = await upstreamResponse.text();
-
-  return new Response(responseBody, {
-    status: upstreamResponse.status,
-    headers: {
-      'content-type': upstreamResponse.headers.get('content-type') || 'application/json; charset=utf-8',
-      'cache-control': 'no-store'
-    }
-  });
+  return proxyUpstreamResponse(upstreamResponse);
 });
-
-function getClientIp(request) {
-  return request.headers.get('cf-connecting-ip')
-    || request.headers.get('x-forwarded-for')?.split(',')[0]?.trim()
-    || 'unknown';
-}
-
-async function readJsonBody(c) {
-  try {
-    return await c.req.json();
-  } catch {
-    return {};
-  }
-}
-
-function rateLimited(c, code) {
-  return c.json(
-    {
-      error: 'Rate limit exceeded',
-      code
-    },
-    429,
-    {
-      'Retry-After': '60'
-    }
-  );
-}
 
 export default ipApi;

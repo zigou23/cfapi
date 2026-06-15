@@ -44,12 +44,69 @@ Optional fields:
 }
 ```
 
+POST `https://api.qsim.top/api/txt`
+
+Body:
+
+```json
+{
+  "title": "optional title",
+  "content": "temporary text",
+  "password": "optional password",
+  "expiry": "1h",
+  "maxReads": 1,
+  "contentType": "text"
+}
+```
+
+Response:
+
+```json
+{
+  "code": "Ab3x9",
+  "deleteToken": "delete-token",
+  "expiresAt": "2026-06-15T13:00:00.000Z",
+  "maxReads": 1,
+  "contentType": "text",
+  "hasPassword": true,
+  "size": 14
+}
+```
+
+GET `https://api.qsim.top/api/txt/Ab3x9`
+
+If the entry has a password, this returns metadata with `passwordRequired: true` and does not decrement remaining reads.
+
+POST `https://api.qsim.top/api/txt/Ab3x9/read`
+
+Body:
+
+```json
+{
+  "password": "optional password"
+}
+```
+
+Successful reads decrement `remainingReads` by 1. Wrong passwords do not decrement reads. When remaining reads reach 0, the entry is deleted from KV after that successful response; later reads return an error.
+
+DELETE `https://api.qsim.top/api/txt/Ab3x9`
+
+Body:
+
+```json
+{
+  "deleteToken": "delete-token"
+}
+```
+
 ## Rate Limiting Binding
 
-`wrangler.toml` defines two Rate Limiting bindings with `unsafe.bindings`:
+`wrangler.toml` defines Rate Limiting bindings with `unsafe.bindings`:
 
 - `PER_IP_RATE_LIMITER`: every client IP can call 25 times per 60 seconds.
 - `IP_API_GLOBAL_RATE_LIMITER`: all calls to `ip-api.com` share 45 calls per 60 seconds.
+- `TXT_CREATE_RATE_LIMITER`: every client IP can create 2 TXT entries per 60 seconds.
+- `TXT_READ_RATE_LIMITER`: every client IP can read 2 TXT entries per 60 seconds.
 
 ```toml
 [[unsafe.bindings]]
@@ -82,6 +139,12 @@ const { success } = await env.IP_API_GLOBAL_RATE_LIMITER.limit({
 ## Environment Variables
 
 `ipstack` uses a secret binding named `IPSTACK_ACCESS_KEY`.
+
+The KV temporary store uses a KV namespace binding named `TEMP_KV`. Create the namespace and replace the placeholder id in `wrangler.toml` before deploying:
+
+```bash
+wrangler kv namespace create TEMP_KV
+```
 
 For local development, create `.dev.vars`:
 

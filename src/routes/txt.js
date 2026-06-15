@@ -11,6 +11,7 @@ const DELETE_TOKEN_CHARS = `${CODE_CHARS}23456789`;
 const MAX_CONTENT_LENGTH = 1024 * 1024;
 const DEFAULT_TTL = 60 * 60;
 const MAX_TTL = 7 * 24 * 60 * 60;
+const PASSWORD_HASH_ITERATIONS = 100000;
 const EXPIRY_SECONDS = {
   '5m': 5 * 60,
   '10m': 10 * 60,
@@ -39,6 +40,8 @@ txt.post('/', async (c) => {
   const maxReads = normalizeMaxReads(body.maxReads);
   const contentType = detectContentType(content, body.contentType);
   const size = new TextEncoder().encode(content).length;
+  const password = typeof body.password === 'string' ? body.password : '';
+  const passwordMeta = password ? await hashPassword(password) : null;
 
   if (!content.trim()) {
     return c.json({ error: 'Content is required' }, 400);
@@ -56,8 +59,11 @@ txt.post('/', async (c) => {
     title,
     content,
     maxReads,
+    remainingReads: maxReads,
     readCount: 0,
     contentType,
+    passwordSalt: passwordMeta?.salt || null,
+    passwordHash: passwordMeta?.hash || null,
     deleteToken,
     createdAt: new Date(now).toISOString(),
     expiresAt: new Date(now + ttl * 1000).toISOString(),
@@ -72,11 +78,47 @@ txt.post('/', async (c) => {
     expiresAt: record.expiresAt,
     maxReads,
     contentType,
+    hasPassword: Boolean(passwordMeta),
     size: record.size,
   }, 201);
 });
 
 txt.get('/:code', async (c) => {
+  const store = getStore(c);
+  if (!store) return missingStore(c);
+
+  const code = normalizeCode(c.req.param('code'));
+  if (!code) return c.json({ error: 'Invalid code' }, 400);
+
+  const record = await readRecord(store, code);
+  if (!record) return c.json({ error: 'Not found or expired' }, 404);
+
+  if (record.passwordHash) {
+    return c.json({
+      code: record.code,
+      title: record.title,
+      createdAt: record.createdAt,
+      expiresAt: record.expiresAt,
+      size: record.size,
+      contentType: record.contentType || detectContentType(record.content),
+      maxReads: record.maxReads,
+      remainingReads: getRemainingReads(record),
+      passwordRequired: true,
+    });
+  }
+
+  const limit = await applyRateLimit(c.env.TXT_READ_RATE_LIMITER, {
+    key: `txt:read:${getClientIp(c.req.raw)}`
+  });
+
+  if (!limit.success) {
+    return rateLimited(c, 'txt_read_limit_exceeded');
+  }
+
+  return consumeAndReturn(c, store, record);
+});
+
+txt.post('/:code/read', async (c) => {
   const store = getStore(c);
   if (!store) return missingStore(c);
 
@@ -94,27 +136,19 @@ txt.get('/:code', async (c) => {
   const record = await readRecord(store, code);
   if (!record) return c.json({ error: 'Not found or expired' }, 404);
 
-  record.readCount = Number(record.readCount || 0) + 1;
-  const remainingReads = record.maxReads ? Math.max(record.maxReads - record.readCount, 0) : null;
-
-  if (record.maxReads && record.readCount >= record.maxReads) {
-    await store.delete(storageKey(code));
-  } else {
-    await persistWithRemainingTtl(store, record);
+  if (!record.passwordHash) {
+    return consumeAndReturn(c, store, record);
   }
 
-  return c.json({
-    code: record.code,
-    title: record.title,
-    content: record.content,
-    createdAt: record.createdAt,
-    expiresAt: record.expiresAt,
-    size: record.size,
-    contentType: record.contentType || detectContentType(record.content),
-    readCount: record.readCount,
-    maxReads: record.maxReads,
-    remainingReads,
-  });
+  const body = await readJsonBody(c);
+  const password = typeof body.password === 'string' ? body.password : '';
+  const passwordOk = await verifyPassword(password, record.passwordSalt, record.passwordHash);
+
+  if (!passwordOk) {
+    return c.json({ error: 'Password is incorrect', passwordRequired: true }, 401);
+  }
+
+  return consumeAndReturn(c, store, record);
 });
 
 txt.delete('/:code', async (c) => {
@@ -188,6 +222,98 @@ function normalizeMaxReads(value) {
 function detectContentType(content, requestedType = '') {
   if (requestedType === 'code') return 'code';
   return HTML_OR_CODE_RE.test(content) ? 'code' : 'text';
+}
+
+async function consumeAndReturn(c, store, record) {
+  if (hasNoReadsLeft(record)) {
+    await store.delete(storageKey(record.code));
+    return c.json({ error: 'Read limit reached' }, 410);
+  }
+
+  record.readCount = Number(record.readCount || 0) + 1;
+  if (record.maxReads) {
+    record.remainingReads = Math.max(getRemainingReads(record) - 1, 0);
+  }
+
+  const responseBody = {
+    code: record.code,
+    title: record.title,
+    content: record.content,
+    createdAt: record.createdAt,
+    expiresAt: record.expiresAt,
+    size: record.size,
+    contentType: record.contentType || detectContentType(record.content),
+    readCount: record.readCount,
+    maxReads: record.maxReads,
+    remainingReads: getRemainingReads(record),
+    passwordRequired: false,
+  };
+
+  if (record.maxReads && record.remainingReads <= 0) {
+    await store.delete(storageKey(record.code));
+  } else {
+    await persistWithRemainingTtl(store, record);
+  }
+
+  return c.json(responseBody);
+}
+
+function hasNoReadsLeft(record) {
+  return Boolean(record.maxReads) && getRemainingReads(record) <= 0;
+}
+
+function getRemainingReads(record) {
+  if (!record.maxReads) return null;
+  if (Number.isFinite(Number(record.remainingReads))) {
+    return Math.max(Number(record.remainingReads), 0);
+  }
+  return Math.max(Number(record.maxReads) - Number(record.readCount || 0), 0);
+}
+
+async function hashPassword(password, salt = randomString(16, DELETE_TOKEN_CHARS)) {
+  const key = await crypto.subtle.importKey(
+    'raw',
+    new TextEncoder().encode(password),
+    'PBKDF2',
+    false,
+    ['deriveBits']
+  );
+  const hashBuffer = await crypto.subtle.deriveBits(
+    {
+      name: 'PBKDF2',
+      hash: 'SHA-256',
+      salt: new TextEncoder().encode(salt),
+      iterations: PASSWORD_HASH_ITERATIONS,
+    },
+    key,
+    256
+  );
+  return {
+    salt,
+    hash: bufferToBase64(hashBuffer),
+  };
+}
+
+async function verifyPassword(password, salt, expectedHash) {
+  if (!password || !salt || !expectedHash) return false;
+  const actual = await hashPassword(password, salt);
+  return timingSafeEqual(actual.hash, expectedHash);
+}
+
+function bufferToBase64(buffer) {
+  const bytes = new Uint8Array(buffer);
+  let binary = '';
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  return btoa(binary);
+}
+
+function timingSafeEqual(a, b) {
+  if (a.length !== b.length) return false;
+  let result = 0;
+  for (let i = 0; i < a.length; i += 1) {
+    result |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  }
+  return result === 0;
 }
 
 function normalizeCode(value) {

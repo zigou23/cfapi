@@ -19,3 +19,21 @@ name = "IP_API_GLOBAL_RATE_LIMITER"
 type = "ratelimit"
 namespace_id = "1002"
 simple = { limit = 45, period = 60 }
+
+[[unsafe.bindings]]
+name = "TXT_CREATE_RATE_LIMITER"
+type = "ratelimit"
+namespace_id = "1003"
+simple = { limit = 2, period = 60 }
+
+[[unsafe.bindings]]
+name = "TXT_READ_RATE_LIMITER"
+type = "ratelimit"
+namespace_id = "1004"
+simple = { limit = 2, period = 60 }
+
+# Create a Cloudflare KV namespace and replace this id before deploying:
+# wrangler kv namespace create TEMP_KV
+[[kv_namespaces]]
+binding = "TEMP_KV"
+id = "TXT_TEMP_KV"

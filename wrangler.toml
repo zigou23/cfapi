@@ -36,4 +36,4 @@ simple = { limit = 2, period = 60 }
 # wrangler kv namespace create TEMP_KV
 [[kv_namespaces]]
 binding = "TEMP_KV"
-id = "TXT_TEMP_KV"
+id = "dea67e4a5872439490e7a5f30a3d7272"

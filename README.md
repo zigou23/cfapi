@@ -55,6 +55,7 @@ Body:
   "password": "optional password",
   "expiry": "1h",
   "maxReads": 1,
+  "burnAfterRead": false,
   "contentType": "text"
 }
 ```
@@ -67,6 +68,7 @@ Response:
   "deleteToken": "delete-token",
   "expiresAt": "2026-06-15T13:00:00.000Z",
   "maxReads": 1,
+  "burnAfterRead": false,
   "contentType": "text",
   "hasPassword": true,
   "size": 14
@@ -88,6 +90,8 @@ Body:
 ```
 
 Successful reads decrement `remainingReads` by 1. Wrong passwords do not decrement reads. When remaining reads reach 0, the entry is deleted from KV after that successful response; later reads return an error.
+
+Passwords are limited to 128 characters. Set `burnAfterRead` to `true` to force a one-read limit, delete the KV entry immediately after the first successful read, and mark the response so clients never cache its content.
 
 DELETE `https://api.qsim.top/api/txt/Ab3x9`
 

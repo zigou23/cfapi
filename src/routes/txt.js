@@ -9,6 +9,7 @@ const CODE_RE = /^[A-HJ-NP-Za-km-z1-9]{5,6}$/;
 const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz123456789';
 const DELETE_TOKEN_CHARS = `${CODE_CHARS}23456789`;
 const MAX_CONTENT_LENGTH = 1024 * 1024;
+const MAX_PASSWORD_LENGTH = 128;
 const DEFAULT_TTL = 60 * 60;
 const MAX_TTL = 7 * 24 * 60 * 60;
 const PASSWORD_HASH_ITERATIONS = 100000;
@@ -20,6 +21,11 @@ const EXPIRY_SECONDS = {
   '7d': 7 * 24 * 60 * 60,
 };
 const HTML_OR_CODE_RE = /(?:<!doctype\s+html|<\/?(?:html|head|body|script|style|div|span|p|a|img|form|input|button|table|pre|code)\b|<[^>\n]+>|\b(?:function|const|let|var|class|import|export)\b|[{};]\s*$)/i;
+
+txt.use('*', async (c, next) => {
+  await next();
+  c.header('Cache-Control', 'no-store');
+});
 
 txt.post('/', async (c) => {
   const store = getStore(c);
@@ -37,11 +43,11 @@ txt.post('/', async (c) => {
   const content = typeof body.content === 'string' ? body.content : '';
   const title = cleanTitle(body.title);
   const ttl = normalizeTtl(body.expiry);
-  const maxReads = normalizeMaxReads(body.maxReads);
+  const burnAfterRead = body.burnAfterRead === true;
+  const maxReads = burnAfterRead ? 1 : normalizeMaxReads(body.maxReads);
   const contentType = detectContentType(content, body.contentType);
   const size = new TextEncoder().encode(content).length;
   const password = typeof body.password === 'string' ? body.password : '';
-  const passwordMeta = password ? await hashPassword(password) : null;
 
   if (!content.trim()) {
     return c.json({ error: 'Content is required' }, 400);
@@ -51,6 +57,12 @@ txt.post('/', async (c) => {
     return c.json({ error: 'Content is too large' }, 413);
   }
 
+  if (password.length > MAX_PASSWORD_LENGTH) {
+    return c.json({ error: `Password cannot exceed ${MAX_PASSWORD_LENGTH} characters` }, 400);
+  }
+
+  const passwordMeta = password ? await hashPassword(password) : null;
+
   const code = await createCode(store);
   const deleteToken = randomString(24, DELETE_TOKEN_CHARS);
   const now = Date.now();
@@ -58,6 +70,7 @@ txt.post('/', async (c) => {
     code,
     title,
     content,
+    burnAfterRead,
     maxReads,
     remainingReads: maxReads,
     readCount: 0,
@@ -77,6 +90,7 @@ txt.post('/', async (c) => {
     deleteToken,
     expiresAt: record.expiresAt,
     maxReads,
+    burnAfterRead,
     contentType,
     hasPassword: Boolean(passwordMeta),
     size: record.size,
@@ -103,6 +117,7 @@ txt.get('/:code', async (c) => {
       contentType: record.contentType || detectContentType(record.content),
       maxReads: record.maxReads,
       remainingReads: getRemainingReads(record),
+      burnAfterRead: Boolean(record.burnAfterRead),
       passwordRequired: true,
     });
   }
@@ -142,6 +157,9 @@ txt.post('/:code/read', async (c) => {
 
   const body = await readJsonBody(c);
   const password = typeof body.password === 'string' ? body.password : '';
+  if (password.length > MAX_PASSWORD_LENGTH) {
+    return c.json({ error: `Password cannot exceed ${MAX_PASSWORD_LENGTH} characters` }, 400);
+  }
   const passwordOk = await verifyPassword(password, record.passwordSalt, record.passwordHash);
 
   if (!passwordOk) {
@@ -246,10 +264,11 @@ async function consumeAndReturn(c, store, record) {
     readCount: record.readCount,
     maxReads: record.maxReads,
     remainingReads: getRemainingReads(record),
+    burnAfterRead: Boolean(record.burnAfterRead),
     passwordRequired: false,
   };
 
-  if (record.maxReads && record.remainingReads <= 0) {
+  if (record.burnAfterRead || (record.maxReads && record.remainingReads <= 0)) {
     await store.delete(storageKey(record.code));
   } else {
     await persistWithRemainingTtl(store, record);
